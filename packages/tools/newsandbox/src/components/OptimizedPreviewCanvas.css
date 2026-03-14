@@ -1,0 +1,38 @@
+.optimizedPreviewFrame {
+    position: relative;
+    overflow: hidden;
+    min-height: 520px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.01)),
+        #08111c;
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.25);
+}
+
+.optimizedPreviewCanvas {
+    width: 100%;
+    height: 520px;
+    display: block;
+    touch-action: none;
+}
+
+.optimizedPreviewOverlay {
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    bottom: 16px;
+    padding: 12px 14px;
+    background: rgba(7, 12, 19, 0.68);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: #c8d8ea;
+    backdrop-filter: blur(10px);
+    pointer-events: none;
+}
+
+@media (max-width: 640px) {
+    .optimizedPreviewFrame,
+    .optimizedPreviewCanvas {
+        min-height: 360px;
+        height: 360px;
+    }
+}

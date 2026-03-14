@@ -2,6 +2,8 @@
 
 This folder is the planning workspace for remaking `packages/tools/sandbox` as a separate app in a separate repo.
 
+It now also contains the first standalone app scaffold.
+
 Current direction:
 
 - Source app: `packages/tools/sandbox`
@@ -28,3 +30,24 @@ Expected outcome:
 - normal React bootstrap instead of Babylon global bootstrap
 - published npm package dependencies instead of Babylon monorepo-internal imports
 - a cleaner split between viewer UI, optimization state, and GLB pipeline
+
+Current scaffold files:
+
+- `package.json`
+- `vite.config.ts`
+- `index.html`
+- `src/main.tsx`
+- `src/app/*`
+- `src/components/*`
+
+Quick start once dependencies are installed:
+
+```bash
+npm install
+npm run dev -w @tools/newsandbox
+
+Note for monorepo development:
+
+- `newsandbox` currently uses temporary Babylon npm aliases so it can avoid colliding with this repo's local `@babylonjs/*` workspaces.
+- When the app moves to its own repository, those aliases can be switched back to clean final imports like `@babylonjs/core`.
+```
