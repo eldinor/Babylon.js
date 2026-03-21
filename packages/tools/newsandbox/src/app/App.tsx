@@ -59,7 +59,7 @@ export function App() {
         if (!asset) {
             setStatus((current) => ({
                 ...current,
-                message: "Load a `.glb` file first, then run optimization.",
+                message: "Load a `.glb` or `.gltf` file first, then run optimization.",
             }));
             return;
         }
@@ -152,7 +152,7 @@ export function App() {
                 className="hiddenInput"
                 type="file"
                 multiple
-                accept=".glb,.gltf,.obj,.babylon,.png,.jpg,.jpeg,.webp,.ktx,.ktx2"
+                accept=".glb,.gltf,.png,.jpg,.jpeg,.webp,.ktx,.ktx2"
                 onChange={async (event) => {
                     if (event.target.files?.length) {
                         await viewerRef.current?.loadFiles(event.target.files);
@@ -216,7 +216,7 @@ export function App() {
                             <h3>Compare View</h3>
                             <p>The left half shows the source scene. The right half shows the optimized GLB. Screenshot compare overlays the diff image on the optimized side.</p>
                             <h3>Files</h3>
-                            <p>Use Open or drag files onto the render area. Optimization currently exports `.glb` output.</p>
+                            <p>Use Open or drag files onto the render area. `.glb` and `.gltf` can be optimized, and the app exports `.glb` output.</p>
                         </div>
                     </div>
                 </div>

@@ -4,12 +4,26 @@ import type { KtxEncodingOptions } from "../features/ktx/types";
 import type { GltfOptimizerOptions } from "../features/optimizer/types";
 import { optimizeGlb } from "../features/optimizer/optimizeGlb";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
-import { Logger, WebIO } from "@gltf-transform/core";
+import { Logger, WebIO, type JSONDocument } from "@gltf-transform/core";
 import { MeshoptDecoder, MeshoptEncoder } from "meshoptimizer";
 
 function getFileExtension(name: string): string {
     const index = name.lastIndexOf(".");
     return index === -1 ? "" : name.slice(index).toLowerCase();
+}
+
+function getFileName(file: File): string {
+    const extended = file as File & { correctName?: string; webkitRelativePath?: string };
+    return extended.correctName || extended.webkitRelativePath || file.name;
+}
+
+function createWebIo(): WebIO {
+    return new WebIO()
+        .registerExtensions(ALL_EXTENSIONS)
+        .registerDependencies({
+            "meshopt.decoder": MeshoptDecoder,
+            "meshopt.encoder": MeshoptEncoder,
+        });
 }
 
 function getResizeValue(settings: OptimizerSettings): [number, number] | undefined {
@@ -83,26 +97,61 @@ function getKtxEncodingOptions(settings: OptimizerSettings): KtxEncodingOptions 
     };
 }
 
-export async function optimizeLoadedAsset(asset: LoadedAssetInfo, settings: OptimizerSettings): Promise<OptimizationResult> {
-    const extension = getFileExtension(asset.primaryFileName);
+async function readGltfJsonDocument(asset: LoadedAssetInfo): Promise<JSONDocument> {
+    const sourceFile = asset.files.find((file) => getFileName(file) === asset.primaryFileName) ?? asset.files[0];
+    const jsonText = await sourceFile.text();
+    const json = JSON.parse(jsonText) as JSONDocument["json"];
+    const resources: Record<string, Uint8Array> = {};
 
-    if (extension !== ".glb") {
-        throw new Error("Optimization currently supports `.glb` input only. `.gltf`, `.obj`, and `.babylon` export paths are not available yet.");
+    for (const file of asset.files) {
+        const name = getFileName(file);
+        if (name === asset.primaryFileName) {
+            continue;
+        }
+
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        resources[name] = bytes;
+
+        const slashIndex = Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\"));
+        if (slashIndex !== -1) {
+            const baseName = name.slice(slashIndex + 1);
+            if (!(baseName in resources)) {
+                resources[baseName] = bytes;
+            }
+        }
     }
 
-    const sourceFile = asset.files.find((file) => file.name === asset.primaryFileName) ?? asset.files[0];
-    const sourceBytes = new Uint8Array(await sourceFile.arrayBuffer());
+    return { json, resources };
+}
+
+async function readSourceDocument(asset: LoadedAssetInfo, io: WebIO) {
+    const extension = getFileExtension(asset.primaryFileName);
+    if (extension === ".glb") {
+        const sourceFile = asset.files.find((file) => getFileName(file) === asset.primaryFileName) ?? asset.files[0];
+        const sourceBytes = new Uint8Array(await sourceFile.arrayBuffer());
+        return {
+            document: await io.readBinary(sourceBytes),
+            sourceExtension: extension,
+        };
+    }
+
+    if (extension === ".gltf") {
+        return {
+            document: await io.readJSON(await readGltfJsonDocument(asset)),
+            sourceExtension: extension,
+        };
+    }
+
+    throw new Error("Optimization currently supports `.glb` and `.gltf` input only.");
+}
+
+export async function optimizeLoadedAsset(asset: LoadedAssetInfo, settings: OptimizerSettings): Promise<OptimizationResult> {
+    const io = createWebIo();
+    const { document } = await readSourceDocument(asset, io);
     const useKtx = isKtxMode(settings);
+    document.setLogger(new Logger(Logger.Verbosity.INFO));
 
     if (useKtx) {
-        const io = new WebIO()
-            .registerExtensions(ALL_EXTENSIONS)
-            .registerDependencies({
-                "meshopt.decoder": MeshoptDecoder,
-                "meshopt.encoder": MeshoptEncoder,
-            });
-        const document = await io.readBinary(sourceBytes);
-        document.setLogger(new Logger(Logger.Verbosity.INFO));
         const reusableOptions = getReusableOptimizerOptions(settings);
         const { prepareGltfOptimization } = await import("../features/optimizer/buildGltfOptimizerTransforms");
         const prepared = await prepareGltfOptimization(document, {
@@ -121,7 +170,8 @@ export async function optimizeLoadedAsset(asset: LoadedAssetInfo, settings: Opti
         };
     }
 
-    const result = await optimizeGlb(sourceBytes, getReusableOptimizerOptions(settings));
+    const optimizedSourceBytes = await io.writeBinary(document);
+    const result = await optimizeGlb(optimizedSourceBytes, getReusableOptimizerOptions(settings));
     const objectUrl = URL.createObjectURL(new Blob([result.glb], { type: "model/gltf-binary" }));
 
     return {

@@ -41,7 +41,7 @@ function getDisplayName(file: File): string {
 }
 
 function getSceneFile(files: File[]): File | undefined {
-    const preferredExtensions = [".gltf", ".glb", ".babylon", ".obj"];
+    const preferredExtensions = [".gltf", ".glb"];
     return files.find((file) => preferredExtensions.some((extension) => getDisplayName(file).toLowerCase().endsWith(extension)));
 }
 
@@ -280,7 +280,7 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
                 <span>Optimized</span>
             </div>
             <div className="viewerOverlay">
-                <span>Drop `.glb`, `.gltf`, `.obj`, `.babylon`, or texture files here</span>
+                <span>Drop `.glb`, `.gltf`, or texture files here</span>
             </div>
         </div>
     );
