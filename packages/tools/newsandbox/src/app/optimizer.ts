@@ -243,6 +243,7 @@ export async function optimizeLoadedAsset(asset: LoadedAssetInfo, settings: Opti
     const { document } = await readSourceDocument(asset, io);
     const useKtx = isKtxMode(settings);
     document.setLogger(new Logger(Logger.Verbosity.INFO));
+    document.getRoot().getAsset().generator = "GLB Optimizer (https://glb.babylonpress.org)";
 
     const existingDracoExtensions = document
         .getRoot()
