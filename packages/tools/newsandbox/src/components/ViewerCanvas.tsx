@@ -74,6 +74,7 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
     const optimizedMeshesRef = useRef<AbstractMesh[]>([]);
     const sourceSkyboxRef = useRef<Mesh | null>(null);
     const optimizedSkyboxRef = useRef<Mesh | null>(null);
+    const environmentPathRef = useRef<string | null>(null);
     const secondaryCameraRef = useRef<ArcRotateCamera | null>(null);
     const compareOverlayRef = useRef<Layer | null>(null);
     const [isDragActive, setIsDragActive] = useState(false);
@@ -93,16 +94,17 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
         const scene = createPreviewScene(engine, canvas);
         sceneRef.current = scene;
         setupSplitView(scene, canvas, secondaryCameraRef);
-        applyEnvironment(scene, props.environment, props.skyboxEnabled, sourceSkyboxRef, optimizedSkyboxRef);
+        applyEnvironment(scene, props.environment, props.skyboxEnabled, sourceSkyboxRef, optimizedSkyboxRef, environmentPathRef);
         applyWireframe(scene, props.wireframeEnabled);
         props.onSceneInfoChange({
             sourceLabel: "Preview Scene",
             message: "Drag files onto the canvas or use Open to load a scene.",
         });
 
-        engine.runRenderLoop(() => {
+        const renderLoop = () => {
             sceneRef.current?.render();
-        });
+        };
+        engine.runRenderLoop(renderLoop);
 
         const handleResize = () => engine.resize();
         const resizeObserver = new ResizeObserver(() => {
@@ -112,6 +114,7 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
         window.addEventListener("resize", handleResize);
 
         return () => {
+            engine.stopRenderLoop(renderLoop);
             resizeObserver.disconnect();
             window.removeEventListener("resize", handleResize);
             if (compareOverlayRef.current) {
@@ -145,7 +148,7 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
             return;
         }
 
-        applyEnvironment(scene, props.environment, props.skyboxEnabled, sourceSkyboxRef, optimizedSkyboxRef);
+        applyEnvironment(scene, props.environment, props.skyboxEnabled, sourceSkyboxRef, optimizedSkyboxRef, environmentPathRef);
     }, [props.environment, props.skyboxEnabled]);
 
     useEffect(() => {
@@ -183,6 +186,7 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
                     optimizedMeshesRef,
                     sourceSkyboxRef,
                     optimizedSkyboxRef,
+                    environmentPathRef,
                     secondaryCameraRef,
                     compareOverlayRef,
                     environment: props.environment,
@@ -241,6 +245,7 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
                 optimizedMeshesRef,
                 sourceSkyboxRef,
                 optimizedSkyboxRef,
+                environmentPathRef,
                 secondaryCameraRef,
                 compareOverlayRef,
                 environment: props.environment,
@@ -296,12 +301,6 @@ function createPreviewScene(engine: Engine, canvas: HTMLCanvasElement): Scene {
     camera.pinchDeltaPercentage = 0.01;
 
     new HemisphericLight("light", new Vector3(0.5, 1, 0.2), scene);
-    const box = MeshBuilder.CreateBox("preview-box", { size: 2 }, scene);
-    box.position.y = 1.1;
-    scene.onBeforeRenderObservable.add(() => {
-        box.rotation.y += 0.004;
-    });
-    MeshBuilder.CreateGround("ground", { width: 8, height: 8 }, scene);
 
     return scene;
 }
@@ -341,7 +340,8 @@ function applyEnvironment(
     environment: EnvironmentPreset,
     skyboxEnabled: boolean,
     sourceSkyboxRef: MutableRefObject<Mesh | null>,
-    optimizedSkyboxRef: MutableRefObject<Mesh | null>
+    optimizedSkyboxRef: MutableRefObject<Mesh | null>,
+    environmentPathRef: MutableRefObject<string | null>
 ) {
     if (optimizedSkyboxRef.current) {
         optimizedSkyboxRef.current.dispose(false, true);
@@ -353,12 +353,15 @@ function applyEnvironment(
         sourceSkyboxRef.current = null;
     }
 
-    if (scene.environmentTexture) {
+    if (scene.environmentTexture && environmentPathRef.current !== environment.path) {
         scene.environmentTexture.dispose();
         scene.environmentTexture = null;
     }
 
-    scene.environmentTexture = CubeTexture.CreateFromPrefilteredData(environment.path, scene);
+    if (!scene.environmentTexture || environmentPathRef.current !== environment.path) {
+        scene.environmentTexture = CubeTexture.CreateFromPrefilteredData(environment.path, scene);
+        environmentPathRef.current = environment.path;
+    }
 
     if (skyboxEnabled && scene.environmentTexture) {
         const skybox = scene.createDefaultSkybox(scene.environmentTexture, true, 1000, 0.25, false);
@@ -410,6 +413,7 @@ async function loadFilesIntoViewer(
         optimizedMeshesRef: MutableRefObject<AbstractMesh[]>;
         sourceSkyboxRef: MutableRefObject<Mesh | null>;
         optimizedSkyboxRef: MutableRefObject<Mesh | null>;
+        environmentPathRef: MutableRefObject<string | null>;
         secondaryCameraRef: MutableRefObject<ArcRotateCamera | null>;
         compareOverlayRef: MutableRefObject<Layer | null>;
         environment: EnvironmentPreset;
@@ -450,7 +454,7 @@ async function loadFilesIntoViewer(
 
         let nextScene: Scene;
         if (!sceneFile && namedFiles.length === 1 && isTextureAsset(getDisplayName(firstFile))) {
-            nextScene = createTexturePreviewScene(engine, `file:${getDisplayName(firstFile)}`);
+            nextScene = createTexturePreviewScene(engine, firstFile);
             context.loadedAssetRef.current = {
                 primaryFileName: getDisplayName(firstFile),
                 files: namedFiles,
@@ -479,7 +483,8 @@ async function loadFilesIntoViewer(
         context.sceneRef.current = nextScene;
         prepareScene(nextScene, canvas, sceneFile ? getDisplayName(sceneFile) : getDisplayName(firstFile), context.secondaryCameraRef);
         applySourceLayerMask(nextScene);
-        applyEnvironment(nextScene, context.environment, context.skyboxEnabled, context.sourceSkyboxRef, context.optimizedSkyboxRef);
+        context.environmentPathRef.current = null;
+        applyEnvironment(nextScene, context.environment, context.skyboxEnabled, context.sourceSkyboxRef, context.optimizedSkyboxRef, context.environmentPathRef);
         applyWireframe(nextScene, context.wireframeEnabled);
 
         if (context.optimizedAssetUrl) {
@@ -541,7 +546,7 @@ function prepareScene(scene: Scene, canvas: HTMLCanvasElement, sourceName: strin
     }
 }
 
-function createTexturePreviewScene(engine: Engine, textureUrl: string): Scene {
+function createTexturePreviewScene(engine: Engine, textureFile: File): Scene {
     const scene = new Scene(engine);
     scene.clearColor = new Color4(0.04, 0.06, 0.1, 1);
     const camera = new ArcRotateCamera("texture-camera", -Math.PI / 2, Math.PI / 2, 2, Vector3.Zero(), scene);
@@ -552,7 +557,12 @@ function createTexturePreviewScene(engine: Engine, textureUrl: string): Scene {
 
     const plane = MeshBuilder.CreatePlane("texture-plane", { size: 1.5 }, scene);
     const material = new StandardMaterial("preview-material", scene);
-    const texture = new Texture(textureUrl, scene, undefined, undefined, Texture.NEAREST_LINEAR);
+    const textureUrl = URL.createObjectURL(textureFile);
+    const texture = new Texture(textureUrl, scene, false, false, Texture.NEAREST_LINEAR, () => {
+        URL.revokeObjectURL(textureUrl);
+    }, () => {
+        URL.revokeObjectURL(textureUrl);
+    });
     texture.gammaSpace = true;
     texture.hasAlpha = true;
     texture.wrapU = Texture.CLAMP_ADDRESSMODE;
@@ -561,6 +571,9 @@ function createTexturePreviewScene(engine: Engine, textureUrl: string): Scene {
     material.emissiveTexture = texture;
     material.disableLighting = true;
     plane.material = material;
+    scene.onDisposeObservable.addOnce(() => {
+        URL.revokeObjectURL(textureUrl);
+    });
 
     return scene;
 }
