@@ -3,6 +3,7 @@ import type { OptimizerSettings } from "./model";
 export const DEFAULT_SETTINGS: OptimizerSettings = {
     resize: "No Resize",
     textureMode: "webp",
+    draco: false,
     dedup: true,
     prune: true,
     flatten: true,

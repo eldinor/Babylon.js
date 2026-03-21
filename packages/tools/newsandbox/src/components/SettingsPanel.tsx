@@ -138,6 +138,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
             </Section>
 
             <Section title="Meshoptimizer">
+                <ToggleRow label="Draco Compression" checked={props.settings.draco} onChange={(value) => update({ draco: value })} />
                 <ToggleRow label="Simplify" checked={props.settings.simplify} onChange={(value) => update({ simplify: value })} />
                 <NumberRow label="Simplify Ratio" value={props.settings.simplifyRatio} step={0.01} min={0} max={1} onChange={(value) => update({ simplifyRatio: value })} />
                 <NumberRow label="Simplify Error" value={props.settings.simplifyError} step={0.0001} min={0} onChange={(value) => update({ simplifyError: value })} />

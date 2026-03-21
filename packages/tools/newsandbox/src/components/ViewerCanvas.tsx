@@ -5,6 +5,7 @@ import {
     ArcRotateCamera,
     Color4,
     CubeTexture,
+    DracoCompression,
     Engine,
     FilesInput,
     FramingBehavior,
@@ -21,6 +22,8 @@ import "@newsandbox/babylonjs-loaders/glTF";
 import "./ViewerCanvas.css";
 import type { EnvironmentPreset } from "../app/environmentPresets";
 import type { LoadedAssetInfo } from "../app/model";
+import { detectDracoCompressionFromGlbBytes } from "../features/draco/detectDracoCompression";
+import { getBabylonDracoDecoderUrls } from "../features/draco/loadDracoDecoderModule";
 import { captureActiveSceneComparison } from "../features/screenshotCompare/captureSceneComparison";
 import type { ScreenshotCompareResult } from "../features/screenshotCompare/types";
 
@@ -88,6 +91,7 @@ export interface ViewerCanvasHandle {
     toggleInspector: () => Promise<void>;
     getLoadedAssetInfo: () => LoadedAssetInfo | null;
     compareScreenshots: () => Promise<ScreenshotCompareResult>;
+    toggleAnimationPlayback: () => { hasAnimations: boolean; isPlaying: boolean };
 }
 
 interface ViewerCanvasProps {
@@ -95,8 +99,10 @@ interface ViewerCanvasProps {
     skyboxEnabled: boolean;
     wireframeEnabled: boolean;
     optimizedAssetUrl: string | null;
+    sourceSceneVersion: number;
     onSceneInfoChange: (info: ViewerSceneInfo) => void;
-    onSourceAssetLoaded?: () => void;
+    onAnimationStateChange?: (state: { hasAnimations: boolean; isPlaying: boolean }) => void;
+    onSourceAssetLoaded?: (asset: LoadedAssetInfo, reason: "load" | "reload") => void | Promise<void>;
 }
 
 export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(function ViewerCanvas(props, ref) {
@@ -113,11 +119,40 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
     const compareOverlayRef = useRef<Layer | null>(null);
     const [isDragActive, setIsDragActive] = useState(false);
 
+    const loadIntoViewer = async (files: File[], dataTransferItems: DataTransferItemList | null, reason: "load" | "reload") => {
+        await loadFilesIntoViewer(files, {
+            dataTransferItems,
+            engineRef,
+            sceneRef,
+            canvasRef,
+            loadedAssetRef,
+            pendingFilesRef,
+            optimizedMeshesRef,
+            sourceSkyboxRef,
+            optimizedSkyboxRef,
+            environmentPathRef,
+            secondaryCameraRef,
+            compareOverlayRef,
+            environment: props.environment,
+            skyboxEnabled: props.skyboxEnabled,
+            wireframeEnabled: props.wireframeEnabled,
+            optimizedAssetUrl: props.optimizedAssetUrl,
+            loadReason: reason,
+            onSceneInfoChange: props.onSceneInfoChange,
+            onAnimationStateChange: props.onAnimationStateChange,
+            onSourceAssetLoaded: props.onSourceAssetLoaded,
+        });
+    };
+
     useEffect(() => {
         const canvas = canvasRef.current;
         if (!canvas) {
             return;
         }
+
+        DracoCompression.Configuration = {
+            decoder: getBabylonDracoDecoderUrls(),
+        };
 
         const engine = new Engine(canvas, true, {
             preserveDrawingBuffer: true,
@@ -177,6 +212,42 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
     }, []);
 
     useEffect(() => {
+        const handleKeyDown = (event: KeyboardEvent) => {
+            const target = event.target as HTMLElement | null;
+            if (
+                target &&
+                (target instanceof HTMLInputElement ||
+                    target instanceof HTMLTextAreaElement ||
+                    target instanceof HTMLSelectElement ||
+                    target.isContentEditable)
+            ) {
+                return;
+            }
+
+            if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) {
+                return;
+            }
+
+            if (event.code !== "KeyR") {
+                return;
+            }
+
+            const files = loadedAssetRef.current?.files ?? pendingFilesRef.current;
+            if (!files.length) {
+                return;
+            }
+
+            event.preventDefault();
+            void loadIntoViewer(files, null, "reload");
+        };
+
+        window.addEventListener("keydown", handleKeyDown);
+        return () => {
+            window.removeEventListener("keydown", handleKeyDown);
+        };
+    }, [props.environment, props.onSceneInfoChange, props.onSourceAssetLoaded, props.optimizedAssetUrl, props.skyboxEnabled, props.wireframeEnabled]);
+
+    useEffect(() => {
         const scene = sceneRef.current;
         if (!scene) {
             return;
@@ -200,8 +271,8 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
             return;
         }
 
-        void syncOptimizedAsset(scene, props.optimizedAssetUrl, optimizedMeshesRef);
-    }, [props.optimizedAssetUrl]);
+        void syncOptimizedAsset(scene, props.optimizedAssetUrl, optimizedMeshesRef, props.onSceneInfoChange);
+    }, [props.optimizedAssetUrl, props.sourceSceneVersion, props.onSceneInfoChange]);
 
     useImperativeHandle(
         ref,
@@ -212,26 +283,7 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
                     return;
                 }
 
-                await loadFilesIntoViewer(files, {
-                    dataTransferItems: null,
-                    engineRef,
-                    sceneRef,
-                    canvasRef,
-                    loadedAssetRef,
-                    pendingFilesRef,
-                    optimizedMeshesRef,
-                    sourceSkyboxRef,
-                    optimizedSkyboxRef,
-                    environmentPathRef,
-                    secondaryCameraRef,
-                    compareOverlayRef,
-                    environment: props.environment,
-                    skyboxEnabled: props.skyboxEnabled,
-                    wireframeEnabled: props.wireframeEnabled,
-                    optimizedAssetUrl: props.optimizedAssetUrl,
-                    onSceneInfoChange: props.onSceneInfoChange,
-                    onSourceAssetLoaded: props.onSourceAssetLoaded,
-                });
+                await loadIntoViewer(files, null, "load");
             },
             toggleInspector: async () => {
                 const scene = sceneRef.current;
@@ -265,34 +317,25 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
                 showCompareOverlay(scene, result.diffDataUrl, compareOverlayRef);
                 return result;
             },
+            toggleAnimationPlayback: () => {
+                const scene = sceneRef.current;
+                if (!scene) {
+                    return { hasAnimations: false, isPlaying: false };
+                }
+
+                const nextState = togglePrimaryAnimationPlayback(scene);
+                props.onAnimationStateChange?.(nextState);
+                return nextState;
+            },
         }),
-        [props.environment, props.onSceneInfoChange, props.onSourceAssetLoaded, props.optimizedAssetUrl, props.skyboxEnabled, props.wireframeEnabled]
+        [props.environment, props.onAnimationStateChange, props.onSceneInfoChange, props.onSourceAssetLoaded, props.optimizedAssetUrl, props.skyboxEnabled, props.wireframeEnabled]
     );
 
     const handleDrop = async (event: DragEvent<HTMLDivElement>) => {
         event.preventDefault();
         setIsDragActive(false);
         if (event.dataTransfer.files.length) {
-            await loadFilesIntoViewer(Array.from(event.dataTransfer.files), {
-                dataTransferItems: event.dataTransfer.items,
-                engineRef,
-                sceneRef,
-                canvasRef,
-                loadedAssetRef,
-                pendingFilesRef,
-                optimizedMeshesRef,
-                sourceSkyboxRef,
-                optimizedSkyboxRef,
-                environmentPathRef,
-                secondaryCameraRef,
-                compareOverlayRef,
-                environment: props.environment,
-                skyboxEnabled: props.skyboxEnabled,
-                wireframeEnabled: props.wireframeEnabled,
-                optimizedAssetUrl: props.optimizedAssetUrl,
-                onSceneInfoChange: props.onSceneInfoChange,
-                onSourceAssetLoaded: props.onSourceAssetLoaded,
-            });
+            await loadIntoViewer(Array.from(event.dataTransfer.files), event.dataTransfer.items, "load");
         }
     };
 
@@ -416,21 +459,39 @@ function applyEnvironment(
     }
 }
 
-async function syncOptimizedAsset(scene: Scene, optimizedAssetUrl: string | null, optimizedMeshesRef: MutableRefObject<AbstractMesh[]>) {
+async function syncOptimizedAsset(
+    scene: Scene,
+    optimizedAssetUrl: string | null,
+    optimizedMeshesRef: MutableRefObject<AbstractMesh[]>,
+    onSceneInfoChange: (info: ViewerSceneInfo) => void
+) {
     for (const mesh of optimizedMeshesRef.current) {
         mesh.dispose(false, true);
     }
-        optimizedMeshesRef.current = [];
+    optimizedMeshesRef.current = [];
 
     if (!optimizedAssetUrl) {
         return;
     }
 
-    const importResult = await SceneLoader.ImportMeshAsync("", "", optimizedAssetUrl, scene, undefined, ".glb");
-    for (const mesh of importResult.meshes) {
-        mesh.layerMask = OPTIMIZED_LAYER_MASK;
+    try {
+        const optimizedBytes = new Uint8Array(await (await fetch(optimizedAssetUrl)).arrayBuffer());
+        const hasDracoCompression = await detectDracoCompressionFromGlbBytes(optimizedBytes);
+        if (hasDracoCompression) {
+            await DracoCompression.Default.whenReadyAsync();
+        }
+
+        const importResult = await SceneLoader.ImportMeshAsync("", "", optimizedAssetUrl, scene, undefined, ".glb");
+        for (const mesh of importResult.meshes) {
+            mesh.layerMask = OPTIMIZED_LAYER_MASK;
+        }
+        optimizedMeshesRef.current = importResult.meshes;
+    } catch (error) {
+        onSceneInfoChange({
+            sourceLabel: "Optimized Preview Error",
+            message: error instanceof Error ? `Optimized preview failed: ${error.message}` : "Optimized preview failed.",
+        });
     }
-    optimizedMeshesRef.current = importResult.meshes;
 }
 
 function applySourceLayerMask(scene: Scene) {
@@ -439,6 +500,29 @@ function applySourceLayerMask(scene: Scene) {
             mesh.layerMask = SOURCE_LAYER_MASK;
         }
     }
+}
+
+function getAnimationState(scene: Scene) {
+    const primaryAnimationGroup = scene.animationGroups[0];
+    return {
+        hasAnimations: scene.animationGroups.length > 0,
+        isPlaying: Boolean(primaryAnimationGroup?.isPlaying),
+    };
+}
+
+function togglePrimaryAnimationPlayback(scene: Scene) {
+    const primaryAnimationGroup = scene.animationGroups[0];
+    if (!primaryAnimationGroup) {
+        return { hasAnimations: false, isPlaying: false };
+    }
+
+    if (primaryAnimationGroup.isPlaying) {
+        primaryAnimationGroup.pause();
+        return { hasAnimations: true, isPlaying: false };
+    }
+
+    primaryAnimationGroup.play(true);
+    return { hasAnimations: true, isPlaying: true };
 }
 
 async function loadFilesIntoViewer(
@@ -460,8 +544,10 @@ async function loadFilesIntoViewer(
         skyboxEnabled: boolean;
         wireframeEnabled: boolean;
         optimizedAssetUrl: string | null;
+        loadReason: "load" | "reload";
         onSceneInfoChange: (info: ViewerSceneInfo) => void;
-        onSourceAssetLoaded?: () => void;
+        onAnimationStateChange?: (state: { hasAnimations: boolean; isPlaying: boolean }) => void;
+        onSourceAssetLoaded?: (asset: LoadedAssetInfo, reason: "load" | "reload") => void | Promise<void>;
     }
 ) {
     const engine = context.engineRef.current;
@@ -490,7 +576,6 @@ async function loadFilesIntoViewer(
 
     const sceneFile = getSceneFile(namedFiles);
     const firstFile = incomingFiles[0] ?? namedFiles[0];
-    context.onSourceAssetLoaded?.();
     context.onSceneInfoChange({
         sourceLabel: sceneFile ? getDisplayName(sceneFile) : getDisplayName(firstFile),
         message: `Loading ${namedFiles.length} file${namedFiles.length === 1 ? "" : "s"}...`,
@@ -516,10 +601,11 @@ async function loadFilesIntoViewer(
         }
 
         const nextScene = await loadSceneWithFilesInput(engine, namedFiles, context.dataTransferItems, sceneFile);
-        context.loadedAssetRef.current = {
+        const loadedAsset: LoadedAssetInfo = {
             primaryFileName: getDisplayName(sceneFile),
             files: namedFiles,
         };
+        context.loadedAssetRef.current = loadedAsset;
         context.pendingFilesRef.current = namedFiles;
 
         if (previousScene && previousScene !== nextScene) {
@@ -532,10 +618,8 @@ async function loadFilesIntoViewer(
         context.environmentPathRef.current = null;
         applyEnvironment(nextScene, context.environment, context.skyboxEnabled, context.sourceSkyboxRef, context.optimizedSkyboxRef, context.environmentPathRef);
         applyWireframe(nextScene, context.wireframeEnabled);
-
-        if (context.optimizedAssetUrl) {
-            await syncOptimizedAsset(nextScene, context.optimizedAssetUrl, context.optimizedMeshesRef);
-        }
+        await context.onSourceAssetLoaded?.(loadedAsset, context.loadReason);
+        context.onAnimationStateChange?.(getAnimationState(nextScene));
 
         context.onSceneInfoChange({
             sourceLabel: getDisplayName(sceneFile),
@@ -543,6 +627,7 @@ async function loadFilesIntoViewer(
         });
     } catch (error) {
         const message = error instanceof Error ? error.message : "Unknown loading error";
+        context.onAnimationStateChange?.({ hasAnimations: false, isPlaying: false });
         context.onSceneInfoChange({
             sourceLabel: "Load Error",
             message,

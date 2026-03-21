@@ -3,6 +3,7 @@ export type TextureOutputMode = "keep" | "webp" | "png" | "ktx2-uastc" | "ktx2-e
 export interface OptimizerSettings {
     resize: "No Resize" | "2048" | "1024" | "512" | "256";
     textureMode: TextureOutputMode;
+    draco: boolean;
     dedup: boolean;
     prune: boolean;
     flatten: boolean;
@@ -33,8 +34,11 @@ export interface OptimizerSettings {
 }
 
 export interface AppStatus {
+    sourceName: string;
     sourceLabel: string;
+    sourceCompression: string;
     optimizedLabel: string;
+    optimizedCompression: string;
     message: string;
     warning: string;
 }
@@ -47,6 +51,7 @@ export interface LoadedAssetInfo {
 export interface OptimizationResult {
     objectUrl: string;
     sizeBytes: number;
+    hasDracoCompression: boolean;
 }
 
 export interface ScreenshotCompareState {

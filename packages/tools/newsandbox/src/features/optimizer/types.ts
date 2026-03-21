@@ -32,6 +32,7 @@ export interface TextureFormatOptions extends TextureResizeOptions {
 }
 
 export interface GltfOptimizerOptions {
+    draco: boolean;
     dedup: boolean;
     prune: boolean;
     flatten: boolean;

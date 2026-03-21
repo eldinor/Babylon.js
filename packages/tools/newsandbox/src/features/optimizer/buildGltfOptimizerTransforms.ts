@@ -1,6 +1,7 @@
 import { EXTMeshGPUInstancing } from "@gltf-transform/extensions";
 import {
     dedup,
+    draco,
     flatten,
     instance,
     join,
@@ -95,6 +96,10 @@ export async function prepareGltfOptimization(document: Document, options: GltfO
 
     if (options.texture.targetFormat || options.texture.resize) {
         transforms.push(textureCompress(options.texture as TextureCompressOptions));
+    }
+
+    if (options.draco) {
+        transforms.push(draco());
     }
 
     if (options.gpuInstancing) {

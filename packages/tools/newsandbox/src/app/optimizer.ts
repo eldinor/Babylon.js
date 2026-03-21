@@ -1,8 +1,10 @@
 import type { LoadedAssetInfo, OptimizationResult, OptimizerSettings } from "./model";
+import { detectDracoCompressionFromGlbBytes } from "../features/draco/detectDracoCompression";
 import { encodeKtxTextures } from "../features/ktx/encodeKtxTextures";
 import type { KtxEncodingOptions } from "../features/ktx/types";
 import type { GltfOptimizerOptions } from "../features/optimizer/types";
-import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
+import { loadDracoDecoderModule, loadDracoEncoderModule } from "../features/draco/loadDracoDecoderModule";
+import { ALL_EXTENSIONS, KHRDracoMeshCompression } from "@gltf-transform/extensions";
 import { ImageUtils, Logger, WebIO, type JSONDocument } from "@gltf-transform/core";
 import { MeshoptDecoder, MeshoptEncoder } from "meshoptimizer";
 
@@ -59,10 +61,15 @@ function resolveRelativePath(baseFileName: string, resourceUri: string): string 
     return segments.join("/");
 }
 
-function createWebIo(): WebIO {
+async function createWebIo(needsDracoEncoder: boolean): Promise<WebIO> {
+    const dracoDecoderModule = await loadDracoDecoderModule();
+    const dracoEncoderModule = needsDracoEncoder ? await loadDracoEncoderModule() : null;
+
     return new WebIO()
         .registerExtensions(ALL_EXTENSIONS)
         .registerDependencies({
+            "draco3d.decoder": dracoDecoderModule,
+            ...(dracoEncoderModule ? { "draco3d.encoder": dracoEncoderModule } : {}),
             "meshopt.decoder": MeshoptDecoder,
             "meshopt.encoder": MeshoptEncoder,
         });
@@ -91,6 +98,7 @@ function getReusableOptimizerOptions(settings: OptimizerSettings): GltfOptimizer
     const targetFormat = settings.textureMode === "webp" || settings.textureMode === "png" ? settings.textureMode : undefined;
 
     return {
+        draco: settings.draco,
         dedup: settings.dedup,
         prune: settings.prune,
         flatten: settings.flatten,
@@ -231,10 +239,20 @@ async function readSourceDocument(asset: LoadedAssetInfo, io: WebIO) {
 }
 
 export async function optimizeLoadedAsset(asset: LoadedAssetInfo, settings: OptimizerSettings): Promise<OptimizationResult> {
-    const io = createWebIo();
+    const io = await createWebIo(settings.draco);
     const { document } = await readSourceDocument(asset, io);
     const useKtx = isKtxMode(settings);
     document.setLogger(new Logger(Logger.Verbosity.INFO));
+
+    const existingDracoExtensions = document
+        .getRoot()
+        .listExtensionsUsed()
+        .filter((extension) => extension.extensionName === KHRDracoMeshCompression.EXTENSION_NAME);
+
+    if (!settings.draco) {
+        existingDracoExtensions.forEach((extension) => extension.dispose());
+    }
+
     const reusableOptions = getReusableOptimizerOptions(settings);
     const { prepareGltfOptimization } = await import("../features/optimizer/buildGltfOptimizerTransforms");
 
@@ -252,6 +270,7 @@ export async function optimizeLoadedAsset(asset: LoadedAssetInfo, settings: Opti
         return {
             objectUrl,
             sizeBytes: optimizedGlb.byteLength || optimizedGlb.length,
+            hasDracoCompression: await detectDracoCompressionFromGlbBytes(optimizedGlb),
         };
     }
 
@@ -273,5 +292,6 @@ export async function optimizeLoadedAsset(asset: LoadedAssetInfo, settings: Opti
     return {
         objectUrl,
         sizeBytes: optimizedGlb.byteLength || optimizedGlb.length || totalVramBytes,
+        hasDracoCompression: await detectDracoCompressionFromGlbBytes(optimizedGlb),
     };
 }

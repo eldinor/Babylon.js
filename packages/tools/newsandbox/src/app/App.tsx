@@ -6,14 +6,26 @@ import { SettingsPanel } from "../components/SettingsPanel";
 import { ViewerCanvas, type ViewerCanvasHandle } from "../components/ViewerCanvas";
 import { ENVIRONMENT_PRESETS } from "./environmentPresets";
 import { optimizeLoadedAsset } from "./optimizer";
+import { detectDracoCompressionFromLoadedAsset } from "../features/draco/detectDracoCompression";
 import "./App.css";
 
 const INITIAL_STATUS: AppStatus = {
+    sourceName: "Awaiting file import",
     sourceLabel: "Awaiting file import",
+    sourceCompression: "No Draco",
     optimizedLabel: "Converted Size",
+    optimizedCompression: "No Draco",
     message: "Open a scene or drop files onto the render area.",
     warning: "",
 };
+
+function formatMegabytes(sizeBytes: number): string {
+    return `${(sizeBytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function getSettingsSignature(settings: unknown) {
+    return JSON.stringify(settings);
+}
 
 export function App() {
     const { settings, setSettings, resetSettings } = usePersistentSettings();
@@ -22,13 +34,17 @@ export function App() {
     const [skyboxEnabled, setSkyboxEnabled] = useState(true);
     const [wireframeEnabled, setWireframeEnabled] = useState(false);
     const [optimizedObjectUrl, setOptimizedObjectUrl] = useState<string | null>(null);
+    const [sourceSceneVersion, setSourceSceneVersion] = useState(0);
     const [isOptimizing, setIsOptimizing] = useState(false);
     const [compareState, setCompareState] = useState<ScreenshotCompareState | null>(null);
     const [isComparing, setIsComparing] = useState(false);
+    const [hasAnimations, setHasAnimations] = useState(false);
+    const [isAnimationPlaying, setIsAnimationPlaying] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [helpOpen, setHelpOpen] = useState(false);
     const viewerRef = useRef<ViewerCanvasHandle | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const lastOptimizedSettingsSignatureRef = useRef<string | null>(null);
 
     const textureModeLabel = useMemo(() => {
         return {
@@ -54,6 +70,47 @@ export function App() {
         };
     }, [optimizedObjectUrl]);
 
+    const updateSourceStatusFromLoadedAsset = () => {
+        const asset = viewerRef.current?.getLoadedAssetInfo();
+        if (!asset) {
+            return;
+        }
+
+        const totalSizeBytes = asset.files.reduce((sum, file) => sum + file.size, 0);
+        void detectDracoCompressionFromLoadedAsset(asset).then((hasDraco) =>
+            setStatus((current) => ({
+                ...current,
+                sourceName: asset.primaryFileName,
+                sourceLabel: formatMegabytes(totalSizeBytes),
+                sourceCompression: hasDraco ? "Draco" : "No Draco",
+            }))
+        );
+    };
+
+    const resetOptimizedStatus = () => {
+        setStatus((current) => ({
+            ...current,
+            optimizedLabel: "Converted Size",
+            optimizedCompression: "No Draco",
+        }));
+    };
+
+    const toggleAnimationPlayback = () => {
+        const animationState = viewerRef.current?.toggleAnimationPlayback();
+        if (!animationState) {
+            return;
+        }
+
+        setHasAnimations(animationState.hasAnimations);
+        setIsAnimationPlaying(animationState.isPlaying);
+        setStatus((current) => ({
+            ...current,
+            message: animationState.hasAnimations
+                ? `Animation ${animationState.isPlaying ? "playing" : "paused"}.`
+                : "No animation groups found in the current scene.",
+        }));
+    };
+
     const triggerOptimization = async () => {
         const asset = viewerRef.current?.getLoadedAssetInfo();
         if (!asset) {
@@ -78,9 +135,11 @@ export function App() {
             }
 
             setOptimizedObjectUrl(result.objectUrl);
+            lastOptimizedSettingsSignatureRef.current = getSettingsSignature(settings);
             setStatus((current) => ({
                 ...current,
-                optimizedLabel: `${(result.sizeBytes / (1024 * 1024)).toFixed(2)} MB`,
+                optimizedLabel: formatMegabytes(result.sizeBytes),
+                optimizedCompression: result.hasDracoCompression ? "Draco" : "No Draco",
                 message: "Optimization complete. The optimized GLB is ready to download.",
             }));
         } catch (error) {
@@ -166,10 +225,14 @@ export function App() {
                     <div className="topColumn">
                         <span className="topMetricLabel">Original Size</span>
                         <strong>{status.sourceLabel}</strong>
+                        <span className="topMetricLabel">
+                            {status.sourceName} | {status.sourceCompression}
+                        </span>
                     </div>
                     <div className="topColumn">
                         <span className="topMetricLabel">Converted Size</span>
                         <strong>{status.optimizedLabel}</strong>
+                        <span className="topMetricLabel">{status.optimizedCompression}</span>
                     </div>
                 </div>
                 <div className="topInfo">{status.message}</div>
@@ -229,25 +292,76 @@ export function App() {
                     skyboxEnabled={skyboxEnabled}
                     wireframeEnabled={wireframeEnabled}
                     optimizedAssetUrl={optimizedObjectUrl}
-                    onSourceAssetLoaded={() => {
-                        if (optimizedObjectUrl) {
-                            URL.revokeObjectURL(optimizedObjectUrl);
-                            setOptimizedObjectUrl(null);
-                        }
+                    sourceSceneVersion={sourceSceneVersion}
+                    onSourceAssetLoaded={async (asset, reason) => {
+                        setSourceSceneVersion((current) => current + 1);
                         setCompareState(null);
+
+                        if (reason === "load") {
+                            if (optimizedObjectUrl) {
+                                URL.revokeObjectURL(optimizedObjectUrl);
+                                setOptimizedObjectUrl(null);
+                            }
+                            lastOptimizedSettingsSignatureRef.current = null;
+                            setHasAnimations(false);
+                            setIsAnimationPlaying(false);
+                            resetOptimizedStatus();
+                            updateSourceStatusFromLoadedAsset();
+                            return;
+                        }
+
+                        updateSourceStatusFromLoadedAsset();
+
+                        if (!optimizedObjectUrl || !lastOptimizedSettingsSignatureRef.current) {
+                            resetOptimizedStatus();
+                            return;
+                        }
+
+                        if (lastOptimizedSettingsSignatureRef.current === getSettingsSignature(settings)) {
+                            return;
+                        }
+
+                        setIsOptimizing(true);
                         setStatus((current) => ({
                             ...current,
-                            optimizedLabel: "Converted Size",
+                            message: `Reloaded ${asset.primaryFileName}. Re-optimizing with updated settings...`,
                         }));
+
+                        try {
+                            const result = await optimizeLoadedAsset(asset, settings);
+                            if (optimizedObjectUrl) {
+                                URL.revokeObjectURL(optimizedObjectUrl);
+                            }
+                            setOptimizedObjectUrl(result.objectUrl);
+                            lastOptimizedSettingsSignatureRef.current = getSettingsSignature(settings);
+                            setStatus((current) => ({
+                                ...current,
+                                optimizedLabel: formatMegabytes(result.sizeBytes),
+                                optimizedCompression: result.hasDracoCompression ? "Draco" : "No Draco",
+                                message: "Reload complete. Optimized GLB updated for the current settings.",
+                            }));
+                        } catch (error) {
+                            setStatus((current) => ({
+                                ...current,
+                                message: error instanceof Error ? error.message : "Optimization failed after reload.",
+                            }));
+                        } finally {
+                            setIsOptimizing(false);
+                        }
                     }}
-                    onSceneInfoChange={(info) =>
+                    onSceneInfoChange={(info) => {
                         setStatus((current) => ({
                             ...current,
-                            sourceLabel: info.sourceLabel,
+                            sourceName: info.sourceLabel,
                             message: info.message,
                             optimizedLabel: optimizedObjectUrl ? current.optimizedLabel : "Converted Size",
-                        }))
-                    }
+                        }));
+                        updateSourceStatusFromLoadedAsset();
+                    }}
+                    onAnimationStateChange={(animationState) => {
+                        setHasAnimations(animationState.hasAnimations);
+                        setIsAnimationPlaying(animationState.isPlaying);
+                    }}
                 />
             </main>
 
@@ -334,6 +448,9 @@ export function App() {
                     </button>
                     <button className="footerButton" type="button" onClick={runScreenshotCompare} disabled={isComparing}>
                         {isComparing ? "Comparing..." : "Compare"}
+                    </button>
+                    <button className="footerButton" type="button" onClick={toggleAnimationPlayback} disabled={!hasAnimations}>
+                        {isAnimationPlaying ? "Pause" : "Play"}
                     </button>
                     <button className="footerButton" type="button" onClick={() => setSettingsOpen((current) => !current)}>
                         Settings
