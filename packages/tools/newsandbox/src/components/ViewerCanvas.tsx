@@ -11,12 +11,9 @@ import {
     HemisphericLight,
     Layer,
     Mesh,
-    MeshBuilder,
     PBRBaseMaterial,
     Scene,
     SceneLoader,
-    StandardMaterial,
-    Texture,
     Vector3,
     Viewport,
 } from "@newsandbox/babylonjs-core";
@@ -30,11 +27,6 @@ import type { ScreenshotCompareResult } from "../features/screenshotCompare/type
 const OPTIMIZED_LAYER_MASK = 0x20000000;
 const SOURCE_LAYER_MASK = 0x0fffffff;
 
-function isTextureAsset(name: string): boolean {
-    const lower = name.toLowerCase();
-    return lower.endsWith(".ktx") || lower.endsWith(".ktx2") || lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp");
-}
-
 function getDisplayName(file: File): string {
     const extended = file as File & { correctName?: string; webkitRelativePath?: string };
     return extended.correctName || extended.webkitRelativePath || file.name;
@@ -43,6 +35,47 @@ function getDisplayName(file: File): string {
 function getSceneFile(files: File[]): File | undefined {
     const preferredExtensions = [".gltf", ".glb"];
     return files.find((file) => preferredExtensions.some((extension) => getDisplayName(file).toLowerCase().endsWith(extension)));
+}
+
+function normalizeResourceUri(uri: string): string {
+    return decodeURIComponent(uri).replace(/\\/g, "/").replace(/^\.\/+/, "").toLowerCase();
+}
+
+async function getMissingGltfResources(sceneFile: File, files: File[]): Promise<string[]> {
+    if (!getDisplayName(sceneFile).toLowerCase().endsWith(".gltf")) {
+        return [];
+    }
+
+    const json = JSON.parse(await sceneFile.text()) as {
+        buffers?: Array<{ uri?: string }>;
+        images?: Array<{ uri?: string }>;
+    };
+    const available = new Set<string>();
+
+    for (const file of files) {
+        const normalizedName = normalizeResourceUri(getDisplayName(file));
+        available.add(normalizedName);
+        const slashIndex = normalizedName.lastIndexOf("/");
+        if (slashIndex !== -1) {
+            available.add(normalizedName.slice(slashIndex + 1));
+        }
+    }
+
+    const missing = new Set<string>();
+    const resourceUris = [...(json.buffers ?? []), ...(json.images ?? [])]
+        .map((entry) => entry.uri)
+        .filter((uri): uri is string => Boolean(uri && !uri.startsWith("data:")));
+
+    for (const uri of resourceUris) {
+        const normalizedUri = normalizeResourceUri(uri);
+        const slashIndex = normalizedUri.lastIndexOf("/");
+        const baseName = slashIndex === -1 ? normalizedUri : normalizedUri.slice(slashIndex + 1);
+        if (!available.has(normalizedUri) && !available.has(baseName)) {
+            missing.add(uri);
+        }
+    }
+
+    return Array.from(missing);
 }
 
 export interface ViewerSceneInfo {
@@ -71,6 +104,7 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
     const engineRef = useRef<Engine | null>(null);
     const sceneRef = useRef<Scene | null>(null);
     const loadedAssetRef = useRef<LoadedAssetInfo | null>(null);
+    const pendingFilesRef = useRef<File[]>([]);
     const optimizedMeshesRef = useRef<AbstractMesh[]>([]);
     const sourceSkyboxRef = useRef<Mesh | null>(null);
     const optimizedSkyboxRef = useRef<Mesh | null>(null);
@@ -179,10 +213,12 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
                 }
 
                 await loadFilesIntoViewer(files, {
+                    dataTransferItems: null,
                     engineRef,
                     sceneRef,
                     canvasRef,
                     loadedAssetRef,
+                    pendingFilesRef,
                     optimizedMeshesRef,
                     sourceSkyboxRef,
                     optimizedSkyboxRef,
@@ -238,10 +274,12 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
         setIsDragActive(false);
         if (event.dataTransfer.files.length) {
             await loadFilesIntoViewer(Array.from(event.dataTransfer.files), {
+                dataTransferItems: event.dataTransfer.items,
                 engineRef,
                 sceneRef,
                 canvasRef,
                 loadedAssetRef,
+                pendingFilesRef,
                 optimizedMeshesRef,
                 sourceSkyboxRef,
                 optimizedSkyboxRef,
@@ -285,7 +323,7 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
                 <span>Optimized</span>
             </div>
             <div className="viewerOverlay">
-                <span>Drop `.glb`, `.gltf`, or texture files here</span>
+                <span>Drop `.glb` or `.gltf` files here</span>
             </div>
         </div>
     );
@@ -406,10 +444,12 @@ function applySourceLayerMask(scene: Scene) {
 async function loadFilesIntoViewer(
     files: File[],
     context: {
+        dataTransferItems: DataTransferItemList | null;
         engineRef: MutableRefObject<Engine | null>;
         sceneRef: MutableRefObject<Scene | null>;
         canvasRef: MutableRefObject<HTMLCanvasElement | null>;
         loadedAssetRef: MutableRefObject<LoadedAssetInfo | null>;
+        pendingFilesRef: MutableRefObject<File[]>;
         optimizedMeshesRef: MutableRefObject<AbstractMesh[]>;
         sourceSkyboxRef: MutableRefObject<Mesh | null>;
         optimizedSkyboxRef: MutableRefObject<Mesh | null>;
@@ -430,14 +470,26 @@ async function loadFilesIntoViewer(
         return;
     }
 
-    const namedFiles = files.map((file) => {
+    const incomingFiles = files.map((file) => {
+        const extended = file as File & { correctName?: string };
+        extended.correctName = getDisplayName(file);
+        return extended;
+    });
+    const mergedFilesByName = new Map<string, File>();
+    for (const file of context.pendingFilesRef.current) {
+        mergedFilesByName.set(getDisplayName(file).toLowerCase(), file);
+    }
+    for (const file of incomingFiles) {
+        mergedFilesByName.set(getDisplayName(file).toLowerCase(), file);
+    }
+    const namedFiles = Array.from(mergedFilesByName.values()).map((file) => {
         const extended = file as File & { correctName?: string };
         extended.correctName = getDisplayName(file);
         return extended;
     });
 
     const sceneFile = getSceneFile(namedFiles);
-    const firstFile = namedFiles[0];
+    const firstFile = incomingFiles[0] ?? namedFiles[0];
     context.onSourceAssetLoaded?.();
     context.onSceneInfoChange({
         sourceLabel: sceneFile ? getDisplayName(sceneFile) : getDisplayName(firstFile),
@@ -452,36 +504,30 @@ async function loadFilesIntoViewer(
             context.compareOverlayRef.current = null;
         }
 
-        let nextScene: Scene;
-        if (!sceneFile && namedFiles.length === 1 && isTextureAsset(getDisplayName(firstFile))) {
-            nextScene = createTexturePreviewScene(engine, firstFile);
-            context.loadedAssetRef.current = {
-                primaryFileName: getDisplayName(firstFile),
-                files: namedFiles,
-            };
-        } else {
-            const filesToLoad = FilesInput.FilesToLoad as Record<string, File>;
-            for (const key of Object.keys(filesToLoad)) {
-                delete filesToLoad[key];
-            }
-            for (const file of namedFiles) {
-                filesToLoad[getDisplayName(file)] = file;
-            }
-
-            const sceneAsset = sceneFile ?? firstFile;
-            nextScene = await SceneLoader.LoadAsync("file:", sceneAsset, engine);
-            context.loadedAssetRef.current = {
-                primaryFileName: getDisplayName(sceneAsset),
-                files: namedFiles,
-            };
+        if (!sceneFile) {
+            context.pendingFilesRef.current = namedFiles;
+            throw new Error("No supported scene file found. Upload a `.glb` or a `.gltf`, or add the missing scene file to the current selection.");
         }
+
+        const missingResources = await getMissingGltfResources(sceneFile, namedFiles);
+        if (missingResources.length > 0) {
+            context.pendingFilesRef.current = namedFiles;
+            throw new Error(`Missing sidecar files for ${getDisplayName(sceneFile)}: ${missingResources.join(", ")}. Add those files and try again.`);
+        }
+
+        const nextScene = await loadSceneWithFilesInput(engine, namedFiles, context.dataTransferItems, sceneFile);
+        context.loadedAssetRef.current = {
+            primaryFileName: getDisplayName(sceneFile),
+            files: namedFiles,
+        };
+        context.pendingFilesRef.current = namedFiles;
 
         if (previousScene && previousScene !== nextScene) {
             previousScene.dispose();
         }
 
         context.sceneRef.current = nextScene;
-        prepareScene(nextScene, canvas, sceneFile ? getDisplayName(sceneFile) : getDisplayName(firstFile), context.secondaryCameraRef);
+        prepareScene(nextScene, canvas, getDisplayName(sceneFile), context.secondaryCameraRef);
         applySourceLayerMask(nextScene);
         context.environmentPathRef.current = null;
         applyEnvironment(nextScene, context.environment, context.skyboxEnabled, context.sourceSkyboxRef, context.optimizedSkyboxRef, context.environmentPathRef);
@@ -492,7 +538,7 @@ async function loadFilesIntoViewer(
         }
 
         context.onSceneInfoChange({
-            sourceLabel: sceneFile ? getDisplayName(sceneFile) : getDisplayName(firstFile),
+            sourceLabel: getDisplayName(sceneFile),
             message: "Scene loaded. Single-canvas compare mode is active with split viewports.",
         });
     } catch (error) {
@@ -502,6 +548,31 @@ async function loadFilesIntoViewer(
             message,
         });
     }
+}
+
+async function loadSceneWithFilesInput(engine: Engine, files: File[], _dataTransferItems: DataTransferItemList | null, fallbackSceneFile: File): Promise<Scene> {
+    const filesInput = new FilesInput(engine, null, null, null, null, null, null, null, null, false, true);
+
+    const loadPromise = new Promise<Scene>((resolve, reject) => {
+        filesInput.loadAsync = async (sceneFile) => {
+            try {
+                const scene = await SceneLoader.LoadAsync("file:", sceneFile ?? fallbackSceneFile, engine);
+                resolve(scene);
+                return scene;
+            } catch (error) {
+                reject(error);
+                throw error;
+            }
+        };
+    });
+
+    filesInput.loadFiles({
+        target: { files },
+    });
+
+    return loadPromise.finally(() => {
+        filesInput.dispose();
+    });
 }
 
 function prepareScene(scene: Scene, canvas: HTMLCanvasElement, sourceName: string, secondaryCameraRef: MutableRefObject<ArcRotateCamera | null>) {
@@ -544,38 +615,6 @@ function prepareScene(scene: Scene, canvas: HTMLCanvasElement, sourceName: strin
     if (!hasPbr && !scene.lights.length) {
         scene.createDefaultLight();
     }
-}
-
-function createTexturePreviewScene(engine: Engine, textureFile: File): Scene {
-    const scene = new Scene(engine);
-    scene.clearColor = new Color4(0.04, 0.06, 0.1, 1);
-    const camera = new ArcRotateCamera("texture-camera", -Math.PI / 2, Math.PI / 2, 2, Vector3.Zero(), scene);
-    const canvas = engine.getRenderingCanvas();
-    if (canvas) {
-        camera.attachControl(canvas, true);
-    }
-
-    const plane = MeshBuilder.CreatePlane("texture-plane", { size: 1.5 }, scene);
-    const material = new StandardMaterial("preview-material", scene);
-    const textureUrl = URL.createObjectURL(textureFile);
-    const texture = new Texture(textureUrl, scene, false, false, Texture.NEAREST_LINEAR, () => {
-        URL.revokeObjectURL(textureUrl);
-    }, () => {
-        URL.revokeObjectURL(textureUrl);
-    });
-    texture.gammaSpace = true;
-    texture.hasAlpha = true;
-    texture.wrapU = Texture.CLAMP_ADDRESSMODE;
-    texture.wrapV = Texture.CLAMP_ADDRESSMODE;
-    material.diffuseTexture = texture;
-    material.emissiveTexture = texture;
-    material.disableLighting = true;
-    plane.material = material;
-    scene.onDisposeObservable.addOnce(() => {
-        URL.revokeObjectURL(textureUrl);
-    });
-
-    return scene;
 }
 
 function showCompareOverlay(scene: Scene, diffDataUrl: string, compareOverlayRef: MutableRefObject<Layer | null>) {

@@ -2,9 +2,8 @@ import type { LoadedAssetInfo, OptimizationResult, OptimizerSettings } from "./m
 import { encodeKtxTextures } from "../features/ktx/encodeKtxTextures";
 import type { KtxEncodingOptions } from "../features/ktx/types";
 import type { GltfOptimizerOptions } from "../features/optimizer/types";
-import { optimizeGlb } from "../features/optimizer/optimizeGlb";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
-import { Logger, WebIO, type JSONDocument } from "@gltf-transform/core";
+import { ImageUtils, Logger, WebIO, type JSONDocument } from "@gltf-transform/core";
 import { MeshoptDecoder, MeshoptEncoder } from "meshoptimizer";
 
 function getFileExtension(name: string): string {
@@ -15,6 +14,49 @@ function getFileExtension(name: string): string {
 function getFileName(file: File): string {
     const extended = file as File & { correctName?: string; webkitRelativePath?: string };
     return extended.correctName || extended.webkitRelativePath || file.name;
+}
+
+function normalizePath(value: string): string {
+    return value.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+/g, "/");
+}
+
+function getDirectoryPath(value: string): string {
+    const normalized = normalizePath(value);
+    const lastSlashIndex = normalized.lastIndexOf("/");
+    return lastSlashIndex === -1 ? "" : normalized.slice(0, lastSlashIndex + 1);
+}
+
+function getBaseName(value: string): string {
+    const normalized = normalizePath(value);
+    const lastSlashIndex = normalized.lastIndexOf("/");
+    return lastSlashIndex === -1 ? normalized : normalized.slice(lastSlashIndex + 1);
+}
+
+function resolveRelativePath(baseFileName: string, resourceUri: string): string {
+    const normalizedUri = normalizePath(resourceUri);
+    if (!normalizedUri || normalizedUri.startsWith("data:")) {
+        return normalizedUri;
+    }
+
+    if (/^[a-z]+:/i.test(normalizedUri) || normalizedUri.startsWith("/")) {
+        return normalizedUri;
+    }
+
+    const baseDirectory = getDirectoryPath(baseFileName);
+    const joined = `${baseDirectory}${normalizedUri}`;
+    const segments: string[] = [];
+    for (const segment of joined.split("/")) {
+        if (!segment || segment === ".") {
+            continue;
+        }
+        if (segment === "..") {
+            segments.pop();
+            continue;
+        }
+        segments.push(segment);
+    }
+
+    return segments.join("/");
 }
 
 function createWebIo(): WebIO {
@@ -102,6 +144,18 @@ async function readGltfJsonDocument(asset: LoadedAssetInfo): Promise<JSONDocumen
     const jsonText = await sourceFile.text();
     const json = JSON.parse(jsonText) as JSONDocument["json"];
     const resources: Record<string, Uint8Array> = {};
+    const fileBytesByName = new Map<string, Uint8Array>();
+    const fileBytesByLowerName = new Map<string, Uint8Array>();
+
+    const registerResourceAlias = (key: string, bytes: Uint8Array) => {
+        if (!key) {
+            return;
+        }
+
+        resources[key] = bytes;
+        fileBytesByName.set(key, bytes);
+        fileBytesByLowerName.set(key.toLowerCase(), bytes);
+    };
 
     for (const file of asset.files) {
         const name = getFileName(file);
@@ -110,15 +164,46 @@ async function readGltfJsonDocument(asset: LoadedAssetInfo): Promise<JSONDocumen
         }
 
         const bytes = new Uint8Array(await file.arrayBuffer());
-        resources[name] = bytes;
+        const normalizedName = normalizePath(name);
+        const baseName = getBaseName(normalizedName);
+        registerResourceAlias(name, bytes);
+        registerResourceAlias(normalizedName, bytes);
+        registerResourceAlias(baseName, bytes);
+    }
 
-        const slashIndex = Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\"));
-        if (slashIndex !== -1) {
-            const baseName = name.slice(slashIndex + 1);
-            if (!(baseName in resources)) {
-                resources[baseName] = bytes;
-            }
+    const referencedUris = [
+        ...(json.buffers ?? []).map((buffer) => buffer.uri),
+        ...(json.images ?? []).map((image) => image.uri),
+    ].filter((uri): uri is string => Boolean(uri && !uri.startsWith("data:")));
+
+    for (const uri of referencedUris) {
+        const resolvedUri = resolveRelativePath(asset.primaryFileName, uri);
+        const normalizedUri = normalizePath(uri);
+        const resolvedBaseName = getBaseName(resolvedUri);
+        const uriBaseName = getBaseName(normalizedUri);
+        const bytes =
+            fileBytesByName.get(uri) ??
+            fileBytesByName.get(normalizedUri) ??
+            fileBytesByName.get(resolvedUri) ??
+            fileBytesByName.get(normalizePath(resolvedUri)) ??
+            fileBytesByName.get(uriBaseName) ??
+            fileBytesByName.get(resolvedBaseName) ??
+            fileBytesByLowerName.get(uri.toLowerCase()) ??
+            fileBytesByLowerName.get(normalizedUri.toLowerCase()) ??
+            fileBytesByLowerName.get(resolvedUri.toLowerCase()) ??
+            fileBytesByLowerName.get(uriBaseName.toLowerCase()) ??
+            fileBytesByLowerName.get(resolvedBaseName.toLowerCase());
+
+        if (!bytes) {
+            continue;
         }
+
+        registerResourceAlias(uri, bytes);
+        registerResourceAlias(normalizedUri, bytes);
+        registerResourceAlias(resolvedUri, bytes);
+        registerResourceAlias(normalizePath(resolvedUri), bytes);
+        registerResourceAlias(uriBaseName, bytes);
+        registerResourceAlias(resolvedBaseName, bytes);
     }
 
     return { json, resources };
@@ -150,10 +235,10 @@ export async function optimizeLoadedAsset(asset: LoadedAssetInfo, settings: Opti
     const { document } = await readSourceDocument(asset, io);
     const useKtx = isKtxMode(settings);
     document.setLogger(new Logger(Logger.Verbosity.INFO));
+    const reusableOptions = getReusableOptimizerOptions(settings);
+    const { prepareGltfOptimization } = await import("../features/optimizer/buildGltfOptimizerTransforms");
 
     if (useKtx) {
-        const reusableOptions = getReusableOptimizerOptions(settings);
-        const { prepareGltfOptimization } = await import("../features/optimizer/buildGltfOptimizerTransforms");
         const prepared = await prepareGltfOptimization(document, {
             ...reusableOptions,
             texture: {
@@ -170,12 +255,23 @@ export async function optimizeLoadedAsset(asset: LoadedAssetInfo, settings: Opti
         };
     }
 
-    const optimizedSourceBytes = await io.writeBinary(document);
-    const result = await optimizeGlb(optimizedSourceBytes, getReusableOptimizerOptions(settings));
-    const objectUrl = URL.createObjectURL(new Blob([result.glb], { type: "model/gltf-binary" }));
+    const prepared = await prepareGltfOptimization(document, reusableOptions);
+    await document.transform(...prepared.transforms);
+
+    let totalVramBytes = 0;
+    for (const texture of document.getRoot().listTextures()) {
+        const image = texture.getImage();
+        if (!image) {
+            continue;
+        }
+        totalVramBytes += ImageUtils.getVRAMByteLength(image, texture.getMimeType()) ?? 0;
+    }
+
+    const optimizedGlb = await io.writeBinary(document);
+    const objectUrl = URL.createObjectURL(new Blob([optimizedGlb], { type: "model/gltf-binary" }));
 
     return {
         objectUrl,
-        sizeBytes: result.sizeBytes || result.totalVramBytes,
+        sizeBytes: optimizedGlb.byteLength || optimizedGlb.length || totalVramBytes,
     };
 }
