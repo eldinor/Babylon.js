@@ -17,6 +17,13 @@ Already done:
 - reusable KTX modules
 - KTX-related optimizer options
 - fullscreen canvas layout close to original app
+- `.gltf` sidecar-file flow with incremental missing-file upload
+- `R` reload behavior for uploaded assets
+- original and optimized size display in the top bar
+- direct Draco read/write support through Babylon and glTF-Transform
+- generic source/output compression detection (`Draco`, `Meshopt`, `No Compression`)
+- unified reusable asset-features detection module
+- reusable animation controls with play/pause, scrubber, and group selection
 
 Still to finish:
 
@@ -26,13 +33,9 @@ Still to finish:
 ## Viewer And Scene Features
 - Add material variants support for `KHR_materials_variants`
 - Add camera picker UI and camera switching
-- Add animation controls similar to the original animation bar
 - Restore custom environment file loading for dropped `.env`, `.hdr`, and `.dds`
-- Decide whether to restore instant reload with `R`
 
 ## Optimization Behavior
-- Add Draco detection and user-facing messaging
-- Add GPU instancing detection and user-facing messaging
 - Verify parity for `EXT_mesh_gpu_instancing` export behavior
 - Verify parity for `meshopt`, `quantize`, `reorder`, `simplify`, and `sparse` settings against the original app
 - Add any missing optimizer summary details such as original size, optimized size, and other useful output stats
@@ -58,12 +61,13 @@ Still to finish:
   - `skybox`
   - `clearColor`
   - `camera`
-- Keep intentionally dropped features out:
-  - reflector mode
-  - 3dcommerce mode
+- Keep intentionally dropped features out for now:
   - legacy global `BABYLON.Sandbox.Show` bootstrap
   - OBJ support
   - `.babylon` support
+- Possible later additions:
+  - reflector mode
+  - 3dcommerce mode
 
 ## Cleanup Before Repo Split
 - Replace temporary Babylon alias imports with final clean imports like `@babylonjs/core`

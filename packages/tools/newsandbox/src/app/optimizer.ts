@@ -1,5 +1,5 @@
 import type { LoadedAssetInfo, OptimizationResult, OptimizerSettings } from "./model";
-import { detectDracoCompressionFromGlbBytes } from "../features/draco/detectDracoCompression";
+import { detectAssetFeaturesFromGlbBytes } from "../features/assetFeatures/detectAssetFeatures";
 import { encodeKtxTextures } from "../features/ktx/encodeKtxTextures";
 import type { KtxEncodingOptions } from "../features/ktx/types";
 import type { GltfOptimizerOptions } from "../features/optimizer/types";
@@ -271,7 +271,7 @@ export async function optimizeLoadedAsset(asset: LoadedAssetInfo, settings: Opti
         return {
             objectUrl,
             sizeBytes: optimizedGlb.byteLength || optimizedGlb.length,
-            hasDracoCompression: await detectDracoCompressionFromGlbBytes(optimizedGlb),
+            compressionLabel: (await detectAssetFeaturesFromGlbBytes(optimizedGlb)).compressionLabel,
         };
     }
 
@@ -293,6 +293,6 @@ export async function optimizeLoadedAsset(asset: LoadedAssetInfo, settings: Opti
     return {
         objectUrl,
         sizeBytes: optimizedGlb.byteLength || optimizedGlb.length || totalVramBytes,
-        hasDracoCompression: await detectDracoCompressionFromGlbBytes(optimizedGlb),
+        compressionLabel: (await detectAssetFeaturesFromGlbBytes(optimizedGlb)).compressionLabel,
     };
 }

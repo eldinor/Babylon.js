@@ -8,15 +8,15 @@ import { AnimationControls } from "../components/AnimationControls";
 import type { AnimationControlsController, AnimationControlsState } from "../components/AnimationControls.types";
 import { ENVIRONMENT_PRESETS } from "./environmentPresets";
 import { optimizeLoadedAsset } from "./optimizer";
-import { detectDracoCompressionFromLoadedAsset } from "../features/draco/detectDracoCompression";
+import { detectAssetFeaturesFromLoadedAsset } from "../features/assetFeatures/detectAssetFeatures";
 import "./App.css";
 
 const INITIAL_STATUS: AppStatus = {
     sourceName: "Awaiting file import",
     sourceLabel: "Awaiting file import",
-    sourceCompression: "No Draco",
+    sourceCompression: "No Compression",
     optimizedLabel: "Converted Size",
-    optimizedCompression: "No Draco",
+    optimizedCompression: "No Compression",
     message: "Open a scene or drop files onto the render area.",
     warning: "",
 };
@@ -88,12 +88,12 @@ export function App() {
         }
 
         const totalSizeBytes = asset.files.reduce((sum, file) => sum + file.size, 0);
-        void detectDracoCompressionFromLoadedAsset(asset).then((hasDraco) =>
+        void detectAssetFeaturesFromLoadedAsset(asset).then((features) =>
             setStatus((current) => ({
                 ...current,
                 sourceName: asset.primaryFileName,
                 sourceLabel: formatMegabytes(totalSizeBytes),
-                sourceCompression: hasDraco ? "Draco" : "No Draco",
+                sourceCompression: features.headerLabel,
             }))
         );
     };
@@ -102,7 +102,7 @@ export function App() {
         setStatus((current) => ({
             ...current,
             optimizedLabel: "Converted Size",
-            optimizedCompression: "No Draco",
+            optimizedCompression: "No Compression",
         }));
     };
 
@@ -180,7 +180,7 @@ export function App() {
             setStatus((current) => ({
                 ...current,
                 optimizedLabel: formatMegabytes(result.sizeBytes),
-                optimizedCompression: result.hasDracoCompression ? "Draco" : "No Draco",
+                optimizedCompression: result.compressionLabel,
                 message: "Optimization complete. The optimized GLB is ready to download.",
             }));
         } catch (error) {
@@ -377,7 +377,7 @@ export function App() {
                             setStatus((current) => ({
                                 ...current,
                                 optimizedLabel: formatMegabytes(result.sizeBytes),
-                                optimizedCompression: result.hasDracoCompression ? "Draco" : "No Draco",
+                                optimizedCompression: result.compressionLabel,
                                 message: "Reload complete. Optimized GLB updated for the current settings.",
                             }));
                         } catch (error) {

@@ -23,7 +23,7 @@ import "./ViewerCanvas.css";
 import type { EnvironmentPreset } from "../app/environmentPresets";
 import type { LoadedAssetInfo } from "../app/model";
 import type { AnimationControlsState } from "./AnimationControls.types";
-import { detectDracoCompressionFromGlbBytes } from "../features/draco/detectDracoCompression";
+import { detectAssetFeaturesFromGlbBytes } from "../features/assetFeatures/detectAssetFeatures";
 import { getBabylonDracoDecoderUrls } from "../features/draco/loadDracoDecoderModule";
 import { captureActiveSceneComparison } from "../features/screenshotCompare/captureSceneComparison";
 import type { ScreenshotCompareResult } from "../features/screenshotCompare/types";
@@ -504,8 +504,8 @@ async function syncOptimizedAsset(
 
     try {
         const optimizedBytes = new Uint8Array(await (await fetch(optimizedAssetUrl)).arrayBuffer());
-        const hasDracoCompression = await detectDracoCompressionFromGlbBytes(optimizedBytes);
-        if (hasDracoCompression) {
+        const features = await detectAssetFeaturesFromGlbBytes(optimizedBytes);
+        if (features.hasDraco) {
             await DracoCompression.Default.whenReadyAsync();
         }
 

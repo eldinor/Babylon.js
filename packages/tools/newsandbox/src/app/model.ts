@@ -51,7 +51,7 @@ export interface LoadedAssetInfo {
 export interface OptimizationResult {
     objectUrl: string;
     sizeBytes: number;
-    hasDracoCompression: boolean;
+    compressionLabel: string;
 }
 
 export interface ScreenshotCompareState {

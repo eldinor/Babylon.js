@@ -14,22 +14,6 @@ export default defineConfig({
                 replacement: "@newsandbox/babylonjs-loaders$1",
             },
             {
-                find: /^@babylonjs\/materials(\/.*)?$/,
-                replacement: "@newsandbox/babylonjs-materials$1",
-            },
-            {
-                find: /^@babylonjs\/serializers(\/.*)?$/,
-                replacement: "@newsandbox/babylonjs-serializers$1",
-            },
-            {
-                find: /^@babylonjs\/gui(\/.*)?$/,
-                replacement: "@newsandbox/babylonjs-gui$1",
-            },
-            {
-                find: /^@babylonjs\/gui-editor(\/.*)?$/,
-                replacement: "@newsandbox/babylonjs-gui-editor$1",
-            },
-            {
                 find: /^@babylonjs\/inspector(\/.*)?$/,
                 replacement: "@newsandbox/babylonjs-inspector$1",
             },
