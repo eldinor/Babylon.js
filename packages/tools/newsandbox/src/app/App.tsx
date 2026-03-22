@@ -4,6 +4,8 @@ import { DEFAULT_SETTINGS } from "./defaultSettings";
 import { usePersistentSettings } from "./usePersistentSettings";
 import { SettingsPanel } from "../components/SettingsPanel";
 import { ViewerCanvas, type ViewerCanvasHandle } from "../components/ViewerCanvas";
+import { AnimationControls } from "../components/AnimationControls";
+import type { AnimationControlsController, AnimationControlsState } from "../components/AnimationControls.types";
 import { ENVIRONMENT_PRESETS } from "./environmentPresets";
 import { optimizeLoadedAsset } from "./optimizer";
 import { detectDracoCompressionFromLoadedAsset } from "../features/draco/detectDracoCompression";
@@ -17,6 +19,16 @@ const INITIAL_STATUS: AppStatus = {
     optimizedCompression: "No Draco",
     message: "Open a scene or drop files onto the render area.",
     warning: "",
+};
+
+const EMPTY_ANIMATION_STATE: AnimationControlsState = {
+    hasAnimations: false,
+    isPlaying: false,
+    currentFrame: 0,
+    fromFrame: 0,
+    toFrame: 0,
+    groupIndex: 0,
+    groupNames: [],
 };
 
 function formatMegabytes(sizeBytes: number): string {
@@ -38,8 +50,7 @@ export function App() {
     const [isOptimizing, setIsOptimizing] = useState(false);
     const [compareState, setCompareState] = useState<ScreenshotCompareState | null>(null);
     const [isComparing, setIsComparing] = useState(false);
-    const [hasAnimations, setHasAnimations] = useState(false);
-    const [isAnimationPlaying, setIsAnimationPlaying] = useState(false);
+    const [animationState, setAnimationState] = useState<AnimationControlsState>(EMPTY_ANIMATION_STATE);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [helpOpen, setHelpOpen] = useState(false);
     const viewerRef = useRef<ViewerCanvasHandle | null>(null);
@@ -101,8 +112,7 @@ export function App() {
             return;
         }
 
-        setHasAnimations(animationState.hasAnimations);
-        setIsAnimationPlaying(animationState.isPlaying);
+        setAnimationState(animationState);
         setStatus((current) => ({
             ...current,
             message: animationState.hasAnimations
@@ -110,6 +120,37 @@ export function App() {
                 : "No animation groups found in the current scene.",
         }));
     };
+
+    const setAnimationFrame = (frame: number) => {
+        const nextState = viewerRef.current?.setAnimationFrame(frame);
+        if (!nextState) {
+            return;
+        }
+
+        setAnimationState(nextState);
+    };
+
+    const setActiveAnimationGroup = (groupIndex: number) => {
+        const nextState = viewerRef.current?.setActiveAnimationGroup(groupIndex);
+        if (!nextState) {
+            return;
+        }
+
+        setAnimationState(nextState);
+        setStatus((current) => ({
+            ...current,
+            message: `Active animation changed to ${nextState.groupNames[nextState.groupIndex] || `Animation ${nextState.groupIndex + 1}`}.`,
+        }));
+    };
+
+    const animationController = useMemo<AnimationControlsController>(
+        () => ({
+            togglePlayback: toggleAnimationPlayback,
+            setFrame: setAnimationFrame,
+            setGroupIndex: setActiveAnimationGroup,
+        }),
+        []
+    );
 
     const triggerOptimization = async () => {
         const asset = viewerRef.current?.getLoadedAssetInfo();
@@ -303,8 +344,7 @@ export function App() {
                                 setOptimizedObjectUrl(null);
                             }
                             lastOptimizedSettingsSignatureRef.current = null;
-                            setHasAnimations(false);
-                            setIsAnimationPlaying(false);
+                            setAnimationState(EMPTY_ANIMATION_STATE);
                             resetOptimizedStatus();
                             updateSourceStatusFromLoadedAsset();
                             return;
@@ -359,8 +399,7 @@ export function App() {
                         updateSourceStatusFromLoadedAsset();
                     }}
                     onAnimationStateChange={(animationState) => {
-                        setHasAnimations(animationState.hasAnimations);
-                        setIsAnimationPlaying(animationState.isPlaying);
+                        setAnimationState(animationState);
                     }}
                 />
             </main>
@@ -440,6 +479,10 @@ export function App() {
                 </div>
 
                 <div className="footerCluster">
+                    <AnimationControls
+                        state={animationState}
+                        controller={animationController}
+                    />
                     <button className="footerButton footerAccent" type="button" onClick={triggerOptimization} disabled={isOptimizing}>
                         {isOptimizing ? "Optimizing..." : "Optimize GLB"}
                     </button>
@@ -448,9 +491,6 @@ export function App() {
                     </button>
                     <button className="footerButton" type="button" onClick={runScreenshotCompare} disabled={isComparing}>
                         {isComparing ? "Comparing..." : "Compare"}
-                    </button>
-                    <button className="footerButton" type="button" onClick={toggleAnimationPlayback} disabled={!hasAnimations}>
-                        {isAnimationPlaying ? "Pause" : "Play"}
                     </button>
                     <button className="footerButton" type="button" onClick={() => setSettingsOpen((current) => !current)}>
                         Settings

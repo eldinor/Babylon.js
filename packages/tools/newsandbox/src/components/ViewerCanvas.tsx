@@ -22,6 +22,7 @@ import "@newsandbox/babylonjs-loaders/glTF";
 import "./ViewerCanvas.css";
 import type { EnvironmentPreset } from "../app/environmentPresets";
 import type { LoadedAssetInfo } from "../app/model";
+import type { AnimationControlsState } from "./AnimationControls.types";
 import { detectDracoCompressionFromGlbBytes } from "../features/draco/detectDracoCompression";
 import { getBabylonDracoDecoderUrls } from "../features/draco/loadDracoDecoderModule";
 import { captureActiveSceneComparison } from "../features/screenshotCompare/captureSceneComparison";
@@ -91,7 +92,9 @@ export interface ViewerCanvasHandle {
     toggleInspector: () => Promise<void>;
     getLoadedAssetInfo: () => LoadedAssetInfo | null;
     compareScreenshots: () => Promise<ScreenshotCompareResult>;
-    toggleAnimationPlayback: () => { hasAnimations: boolean; isPlaying: boolean };
+    toggleAnimationPlayback: () => AnimationControlsState;
+    setAnimationFrame: (frame: number) => AnimationControlsState;
+    setActiveAnimationGroup: (groupIndex: number) => AnimationControlsState;
 }
 
 interface ViewerCanvasProps {
@@ -101,7 +104,7 @@ interface ViewerCanvasProps {
     optimizedAssetUrl: string | null;
     sourceSceneVersion: number;
     onSceneInfoChange: (info: ViewerSceneInfo) => void;
-    onAnimationStateChange?: (state: { hasAnimations: boolean; isPlaying: boolean }) => void;
+    onAnimationStateChange?: (state: AnimationControlsState) => void;
     onSourceAssetLoaded?: (asset: LoadedAssetInfo, reason: "load" | "reload") => void | Promise<void>;
 }
 
@@ -117,6 +120,8 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
     const environmentPathRef = useRef<string | null>(null);
     const secondaryCameraRef = useRef<ArcRotateCamera | null>(null);
     const compareOverlayRef = useRef<Layer | null>(null);
+    const animationObserverRef = useRef<ReturnType<Scene["onBeforeRenderObservable"]["add"]> | null>(null);
+    const animationStateRef = useRef<AnimationControlsState>(createEmptyAnimationState());
     const [isDragActive, setIsDragActive] = useState(false);
 
     const loadIntoViewer = async (files: File[], dataTransferItems: DataTransferItemList | null, reason: "load" | "reload") => {
@@ -133,6 +138,8 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
             environmentPathRef,
             secondaryCameraRef,
             compareOverlayRef,
+            animationObserverRef,
+            animationStateRef,
             environment: props.environment,
             skyboxEnabled: props.skyboxEnabled,
             wireframeEnabled: props.wireframeEnabled,
@@ -190,6 +197,7 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
                 compareOverlayRef.current.dispose();
                 compareOverlayRef.current = null;
             }
+            detachAnimationObserver(sceneRef.current, animationObserverRef);
             sceneRef.current?.dispose();
             sceneRef.current = null;
             engineRef.current = null;
@@ -320,10 +328,30 @@ export const ViewerCanvas = forwardRef<ViewerCanvasHandle, ViewerCanvasProps>(fu
             toggleAnimationPlayback: () => {
                 const scene = sceneRef.current;
                 if (!scene) {
-                    return { hasAnimations: false, isPlaying: false };
+                    return createEmptyAnimationState();
                 }
 
                 const nextState = togglePrimaryAnimationPlayback(scene);
+                props.onAnimationStateChange?.(nextState);
+                return nextState;
+            },
+            setAnimationFrame: (frame: number) => {
+                const scene = sceneRef.current;
+                if (!scene) {
+                    return createEmptyAnimationState();
+                }
+
+                const nextState = setPrimaryAnimationFrame(scene, frame);
+                props.onAnimationStateChange?.(nextState);
+                return nextState;
+            },
+            setActiveAnimationGroup: (groupIndex: number) => {
+                const scene = sceneRef.current;
+                if (!scene) {
+                    return createEmptyAnimationState();
+                }
+
+                const nextState = setActiveAnimationGroup(scene, groupIndex);
                 props.onAnimationStateChange?.(nextState);
                 return nextState;
             },
@@ -502,27 +530,149 @@ function applySourceLayerMask(scene: Scene) {
     }
 }
 
-function getAnimationState(scene: Scene) {
-    const primaryAnimationGroup = scene.animationGroups[0];
+function createEmptyAnimationState(): AnimationControlsState {
     return {
-        hasAnimations: scene.animationGroups.length > 0,
-        isPlaying: Boolean(primaryAnimationGroup?.isPlaying),
+        hasAnimations: false,
+        isPlaying: false,
+        currentFrame: 0,
+        fromFrame: 0,
+        toFrame: 0,
+        groupIndex: 0,
+        groupNames: [],
     };
 }
 
-function togglePrimaryAnimationPlayback(scene: Scene) {
-    const primaryAnimationGroup = scene.animationGroups[0];
-    if (!primaryAnimationGroup) {
-        return { hasAnimations: false, isPlaying: false };
+function getActiveAnimationGroupIndex(scene: Scene): number {
+    const playingGroupIndex = scene.animationGroups.findIndex((group) => group.isPlaying);
+    return playingGroupIndex >= 0 ? playingGroupIndex : 0;
+}
+
+function getCurrentFrameForGroup(group: Scene["animationGroups"][number]): number {
+    const runtimeAnimations = group.targetedAnimations[0]?.animation.runtimeAnimations;
+    if (runtimeAnimations?.length) {
+        return runtimeAnimations[0].currentFrame;
     }
 
-    if (primaryAnimationGroup.isPlaying) {
-        primaryAnimationGroup.pause();
-        return { hasAnimations: true, isPlaying: false };
+    return group.from;
+}
+
+function getAnimationState(scene: Scene): AnimationControlsState {
+    if (!scene.animationGroups.length) {
+        return createEmptyAnimationState();
     }
 
-    primaryAnimationGroup.play(true);
-    return { hasAnimations: true, isPlaying: true };
+    const groupIndex = getActiveAnimationGroupIndex(scene);
+    const activeGroup = scene.animationGroups[groupIndex];
+    return {
+        hasAnimations: true,
+        isPlaying: Boolean(activeGroup?.isPlaying),
+        currentFrame: activeGroup ? getCurrentFrameForGroup(activeGroup) : 0,
+        fromFrame: activeGroup?.from ?? 0,
+        toFrame: activeGroup?.to ?? 0,
+        groupIndex,
+        groupNames: scene.animationGroups.map((group) => group.name),
+    };
+}
+
+function emitAnimationState(scene: Scene, animationStateRef: MutableRefObject<AnimationControlsState>, onAnimationStateChange?: (state: AnimationControlsState) => void) {
+    const nextState = getAnimationState(scene);
+    const previousState = animationStateRef.current;
+
+    if (
+        previousState.hasAnimations === nextState.hasAnimations &&
+        previousState.isPlaying === nextState.isPlaying &&
+        previousState.groupIndex === nextState.groupIndex &&
+        previousState.fromFrame === nextState.fromFrame &&
+        previousState.toFrame === nextState.toFrame &&
+        previousState.groupNames.length === nextState.groupNames.length &&
+        previousState.groupNames.every((name, index) => name === nextState.groupNames[index]) &&
+        Math.abs(previousState.currentFrame - nextState.currentFrame) < 0.01
+    ) {
+        return previousState;
+    }
+
+    animationStateRef.current = nextState;
+    onAnimationStateChange?.(nextState);
+    return nextState;
+}
+
+function detachAnimationObserver(scene: Scene | null, animationObserverRef: MutableRefObject<ReturnType<Scene["onBeforeRenderObservable"]["add"]> | null>) {
+    if (scene && animationObserverRef.current) {
+        scene.onBeforeRenderObservable.remove(animationObserverRef.current);
+    }
+    animationObserverRef.current = null;
+}
+
+function attachAnimationObserver(
+    scene: Scene,
+    animationObserverRef: MutableRefObject<ReturnType<Scene["onBeforeRenderObservable"]["add"]> | null>,
+    animationStateRef: MutableRefObject<AnimationControlsState>,
+    onAnimationStateChange?: (state: AnimationControlsState) => void
+) {
+    detachAnimationObserver(scene, animationObserverRef);
+    animationObserverRef.current = scene.onBeforeRenderObservable.add(() => {
+        emitAnimationState(scene, animationStateRef, onAnimationStateChange);
+    });
+    emitAnimationState(scene, animationStateRef, onAnimationStateChange);
+}
+
+function togglePrimaryAnimationPlayback(scene: Scene): AnimationControlsState {
+    const animationState = getAnimationState(scene);
+    if (!animationState.hasAnimations) {
+        return animationState;
+    }
+
+    const activeGroup = scene.animationGroups[animationState.groupIndex];
+    if (!activeGroup) {
+        return createEmptyAnimationState();
+    }
+
+    if (activeGroup.isPlaying) {
+        activeGroup.pause();
+        return getAnimationState(scene);
+    }
+
+    activeGroup.play(true);
+    return getAnimationState(scene);
+}
+
+function setPrimaryAnimationFrame(scene: Scene, frame: number): AnimationControlsState {
+    const animationState = getAnimationState(scene);
+    if (!animationState.hasAnimations) {
+        return animationState;
+    }
+
+    const activeGroup = scene.animationGroups[animationState.groupIndex];
+    if (!activeGroup) {
+        return createEmptyAnimationState();
+    }
+
+    if (!activeGroup.isPlaying) {
+        activeGroup.play(true);
+        activeGroup.goToFrame(frame);
+        activeGroup.pause();
+        return getAnimationState(scene);
+    }
+
+    activeGroup.goToFrame(frame);
+    return getAnimationState(scene);
+}
+
+function setActiveAnimationGroup(scene: Scene, groupIndex: number): AnimationControlsState {
+    if (!scene.animationGroups.length) {
+        return createEmptyAnimationState();
+    }
+
+    const nextIndex = Math.max(0, Math.min(groupIndex, scene.animationGroups.length - 1));
+    const currentIndex = getActiveAnimationGroupIndex(scene);
+    if (currentIndex !== nextIndex) {
+        const currentGroup = scene.animationGroups[currentIndex];
+        currentGroup?.stop();
+    }
+
+    const nextGroup = scene.animationGroups[nextIndex];
+    nextGroup.play(true);
+    return getAnimationState(scene);
 }
 
 async function loadFilesIntoViewer(
@@ -540,13 +690,15 @@ async function loadFilesIntoViewer(
         environmentPathRef: MutableRefObject<string | null>;
         secondaryCameraRef: MutableRefObject<ArcRotateCamera | null>;
         compareOverlayRef: MutableRefObject<Layer | null>;
+        animationObserverRef: MutableRefObject<ReturnType<Scene["onBeforeRenderObservable"]["add"]> | null>;
+        animationStateRef: MutableRefObject<AnimationControlsState>;
         environment: EnvironmentPreset;
         skyboxEnabled: boolean;
         wireframeEnabled: boolean;
         optimizedAssetUrl: string | null;
         loadReason: "load" | "reload";
         onSceneInfoChange: (info: ViewerSceneInfo) => void;
-        onAnimationStateChange?: (state: { hasAnimations: boolean; isPlaying: boolean }) => void;
+        onAnimationStateChange?: (state: AnimationControlsState) => void;
         onSourceAssetLoaded?: (asset: LoadedAssetInfo, reason: "load" | "reload") => void | Promise<void>;
     }
 ) {
@@ -588,6 +740,7 @@ async function loadFilesIntoViewer(
             context.compareOverlayRef.current.dispose();
             context.compareOverlayRef.current = null;
         }
+        detachAnimationObserver(previousScene, context.animationObserverRef);
 
         if (!sceneFile) {
             context.pendingFilesRef.current = namedFiles;
@@ -619,7 +772,7 @@ async function loadFilesIntoViewer(
         applyEnvironment(nextScene, context.environment, context.skyboxEnabled, context.sourceSkyboxRef, context.optimizedSkyboxRef, context.environmentPathRef);
         applyWireframe(nextScene, context.wireframeEnabled);
         await context.onSourceAssetLoaded?.(loadedAsset, context.loadReason);
-        context.onAnimationStateChange?.(getAnimationState(nextScene));
+        attachAnimationObserver(nextScene, context.animationObserverRef, context.animationStateRef, context.onAnimationStateChange);
 
         context.onSceneInfoChange({
             sourceLabel: getDisplayName(sceneFile),
@@ -627,7 +780,8 @@ async function loadFilesIntoViewer(
         });
     } catch (error) {
         const message = error instanceof Error ? error.message : "Unknown loading error";
-        context.onAnimationStateChange?.({ hasAnimations: false, isPlaying: false });
+        context.animationStateRef.current = createEmptyAnimationState();
+        context.onAnimationStateChange?.(context.animationStateRef.current);
         context.onSceneInfoChange({
             sourceLabel: "Load Error",
             message,
